@@ -7,6 +7,15 @@ use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use tauri::{AppHandle, Manager};
 
+#[cfg(not(target_os = "android"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtraField {
+    pub label: Option<String>,
+    pub field_type: String,
+    pub value: String,
+}
+
 /// Auto-types credentials into the previously active window.
 ///
 /// Workflow:
@@ -25,6 +34,7 @@ pub async fn auto_type(
     connection_type: Option<String>,
     inter_key_delay_ms: Option<u64>,
     skip_username: Option<bool>,
+    extra_fields: Option<Vec<ExtraField>>,
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let own_hwnd = app
@@ -80,12 +90,15 @@ pub async fn auto_type(
 
     let force_skip_user = skip_username.unwrap_or(false);
 
+    let extra = extra_fields.unwrap_or_default();
+
     #[cfg(target_os = "windows")]
     {
         return win::perform_autotype(
             target_hwnd,
             username.as_deref(),
             password.as_deref(),
+            &extra,
             is_terminal,
             is_pam,
             force_skip_user,
@@ -144,6 +157,45 @@ pub async fn auto_type(
             }
         }
 
+        if !is_terminal {
+            for field in &extra {
+                let ft = field.field_type.to_lowercase();
+                if ft != "radio" && field.value.is_empty() {
+                    continue;
+                }
+                sleep(Duration::from_millis(120));
+                enigo
+                    .key(Key::Tab, Direction::Click)
+                    .map_err(|e| format!("Tab key error: {:?}", e))?;
+                sleep(Duration::from_millis(200));
+                if ft == "radio" {
+                    if let Ok(idx) = field.value.trim().parse::<usize>() {
+                        for _ in 1..idx.min(20) {
+                            enigo
+                                .key(Key::RightArrow, Direction::Click)
+                                .map_err(|e| format!("Arrow key error: {:?}", e))?;
+                            sleep(Duration::from_millis(50));
+                        }
+                    }
+                    enigo
+                        .key(Key::Space, Direction::Click)
+                        .map_err(|e| format!("Space key error: {:?}", e))?;
+                } else if ft == "dropdown" {
+                    enigo
+                        .key(Key::Space, Direction::Click)
+                        .map_err(|e| format!("Space key error: {:?}", e))?;
+                    sleep(Duration::from_millis(150));
+                    type_paced(&mut enigo, &field.value)?;
+                    sleep(Duration::from_millis(150));
+                    enigo
+                        .key(Key::Return, Direction::Click)
+                        .map_err(|e| format!("Enter key error: {:?}", e))?;
+                } else {
+                    type_paced(&mut enigo, &field.value)?;
+                }
+            }
+        }
+
         Ok(())
     }
 }
@@ -163,7 +215,7 @@ mod win {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MapVirtualKeyW, SendInput, VkKeyScanW, INPUT, INPUT_0, INPUT_KEYBOARD,
         KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
-        VK_CONTROL, VK_LBUTTON, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+        VK_CONTROL, VK_LBUTTON, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowTextW,
@@ -255,6 +307,7 @@ mod win {
         _target_hwnd: isize,
         username: Option<&str>,
         password: Option<&str>,
+        extra_fields: &[super::ExtraField],
         is_terminal: bool,
         is_pam: bool,
         force_skip_user: bool,
@@ -301,6 +354,40 @@ mod win {
             if is_terminal {
                 sleep(Duration::from_millis(150));
                 send_vk(VK_RETURN, false)?;
+            }
+        }
+
+        if !is_terminal {
+            for field in extra_fields {
+                let ft = field.field_type.to_lowercase();
+                if ft != "radio" && field.value.is_empty() {
+                    continue;
+                }
+                sleep(Duration::from_millis(120));
+                send_vk(VK_TAB, false)?;
+                sleep(Duration::from_millis(200));
+
+                if ft == "radio" {
+                    if let Ok(idx) = field.value.trim().parse::<usize>() {
+                        for _ in 1..idx.min(20) {
+                            send_vk(VK_RIGHT, false)?;
+                            sleep(Duration::from_millis(50));
+                        }
+                    }
+                    send_vk(VK_SPACE, false)?;
+                } else if ft == "dropdown" {
+                    // Open native <select> or custom dropdown (Select2 / Bootstrap-Select),
+                    // type the option text to highlight/filter it, then confirm with Enter.
+                    send_vk(VK_SPACE, false)?;
+                    sleep(Duration::from_millis(150));
+                    type_string(&field.value, char_delay)?;
+                    sleep(Duration::from_millis(150));
+                    send_vk(VK_RETURN, false)?;
+                    sleep(Duration::from_millis(120));
+                } else {
+                    type_string(&field.value, char_delay)?;
+                    sleep(Duration::from_millis(120));
+                }
             }
         }
 
@@ -536,6 +623,7 @@ pub async fn auto_type(
     _connection_type: Option<String>,
     _inter_key_delay_ms: Option<u64>,
     _skip_username: Option<bool>,
+    _extra_fields: Option<Vec<serde_json::Value>>,
 ) -> Result<(), String> {
     // On Android, typing is performed wirelessly via Bluetooth HID
     Ok(())

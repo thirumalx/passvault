@@ -60,7 +60,7 @@ export default function About({ onClose }) {
             <div className="modal-content" style={{ textAlign: 'center', maxWidth: '400px', backgroundColor: '#fff', color: '#000' }}>
                 <h2>About PassVault</h2>
                 <div style={{ margin: '20px 0' }}>
-                    <span><p>Version: {version || 'Loading...'} திருமால் </p></span>
+                    <span><p>Version: {version || 'Loading...'} developed by Thirumal </p></span>
                     <p>A secure local password manager.</p>
                 </div>
                 

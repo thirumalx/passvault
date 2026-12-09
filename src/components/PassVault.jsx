@@ -132,7 +132,7 @@ export default function PassVault() {
     const [restoreData, setRestoreData] = useState(null);
     const [inputRecoveryKey, setInputRecoveryKey] = useState("");
     const [restoreError, setRestoreError] = useState("");
-    const [newCred, setNewCred] = useState({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "" });
+    const [newCred, setNewCred] = useState({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "", extraFields: [] });
     const [store, setStore] = useState(null);
 
     const [peers, setPeers] = useState([]);
@@ -442,7 +442,12 @@ export default function PassVault() {
                     password: cred.password || "",
                     connectionType: cred.connectionType || "web",
                     interKeyDelayMs: cred.connectionType === "pam" ? 30 : cred.connectionType === "putty" ? 15 : 5,
-                    skipUsername
+                    skipUsername,
+                    extraFields: (cred.extraFields || []).map(f => ({
+                        label: f.label || null,
+                        fieldType: f.fieldType || "text",
+                        value: f.value || ""
+                    }))
                 });
             }
 
@@ -693,7 +698,7 @@ export default function PassVault() {
     };
 
     const handleOpenEdit = (cred) => {
-        setNewCred({ ...cred });
+        setNewCred({ ...cred, extraFields: cred.extraFields || [] });
         setIsAdding(true);
     };
 
@@ -845,7 +850,7 @@ export default function PassVault() {
                         {t('actions.about')}
                     </button>
                     <button className="add-button" onClick={() => {
-                        setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "" });
+                        setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "", extraFields: [] });
                         setIsAdding(true);
                     }}>
                         {t('actions.addCredential')}
@@ -909,7 +914,7 @@ export default function PassVault() {
                         className="add-button"
                         style={{ padding: '6px 10px', fontSize: '0.8rem' }}
                         onClick={() => {
-                            setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "" });
+                            setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "", extraFields: [] });
                             setIsAdding(true);
                         }}
                         title={t('actions.addCredential')}
@@ -1022,7 +1027,7 @@ export default function PassVault() {
                         <p>{search ? "" : "Add your first credential to securely store and manage your access details."}</p>
                         {!search && (
                             <button className="copy-button" style={{ marginTop: '16px' }} onClick={() => {
-                                setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "" });
+                                setNewCred({ id: null, name: "", url: "", username: "", password: "", connectionType: "web", remarks: "", installPath: "", extraFields: [] });
                                 setIsAdding(true);
                             }}>
                                 {t('actions.addCredential')}
@@ -1080,6 +1085,14 @@ export default function PassVault() {
                                             👤 <span style={{ textDecoration: copiedId === `${cred.id}-username` ? 'underline' : 'none', fontWeight: 500 }}>
                                                 {copiedId === `${cred.id}-username` ? t('status.copied') : cred.username}
                                             </span>
+                                        </span>
+                                    )}
+                                    {Array.isArray(cred.extraFields) && cred.extraFields.length > 0 && (
+                                        <span
+                                            style={{ fontSize: '0.75rem', color: '#334155', background: '#f1f5f9', padding: '2px 6px', borderRadius: '4px', border: '1px solid #cbd5e1' }}
+                                            title={cred.extraFields.map(f => `${f.label || f.fieldType}: ${f.fieldType === 'password' ? '••••' : f.value}`).join(', ')}
+                                        >
+                                            🧩 {cred.extraFields.length} extra {cred.extraFields.length === 1 ? 'field' : 'fields'}
                                         </span>
                                     )}
                                 </div>
@@ -1290,6 +1303,84 @@ export default function PassVault() {
                                     <label>{t('credForm.installPathLabel')}</label>
                                     <input value={newCred.installPath || ""} onChange={e => setNewCred({ ...newCred, installPath: e.target.value })} placeholder={t('credForm.installPathPlaceholder')} />
                                 </div>
+                            </div>
+                            <div className="form-group">
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                                    <label style={{ margin: 0 }}>Extra Fields (Auto-Type after Password)</label>
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                                        onClick={() => setNewCred({
+                                            ...newCred,
+                                            extraFields: [
+                                                ...(newCred.extraFields || []),
+                                                { id: Date.now() + Math.random(), label: "", fieldType: "dropdown", value: "" }
+                                            ]
+                                        })}
+                                    >
+                                        + Add Field
+                                    </button>
+                                </div>
+                                {(newCred.extraFields || []).length > 0 && (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '10px', padding: '10px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
+                                        {(newCred.extraFields || []).map((field, idx) => (
+                                            <div key={field.id || idx} style={{ display: 'grid', gridTemplateColumns: '120px 1fr 1.2fr auto', gap: '6px', alignItems: 'center' }}>
+                                                <select
+                                                    className="form-select"
+                                                    value={field.fieldType || "text"}
+                                                    onChange={e => {
+                                                        const next = [...(newCred.extraFields || [])];
+                                                        next[idx] = { ...next[idx], fieldType: e.target.value };
+                                                        setNewCred({ ...newCred, extraFields: next });
+                                                    }}
+                                                >
+                                                    <option value="dropdown">Dropdown</option>
+                                                    <option value="text">Text</option>
+                                                    <option value="radio">Radio</option>
+                                                    <option value="password">Secret / PIN</option>
+                                                </select>
+                                                <input
+                                                    value={field.label || ""}
+                                                    onChange={e => {
+                                                        const next = [...(newCred.extraFields || [])];
+                                                        next[idx] = { ...next[idx], label: e.target.value };
+                                                        setNewCred({ ...newCred, extraFields: next });
+                                                    }}
+                                                    placeholder="Field name (e.g. Domain)"
+                                                />
+                                                <input
+                                                    type={field.fieldType === "password" ? "password" : "text"}
+                                                    value={field.value || ""}
+                                                    onChange={e => {
+                                                        const next = [...(newCred.extraFields || [])];
+                                                        next[idx] = { ...next[idx], value: e.target.value };
+                                                        setNewCred({ ...newCred, extraFields: next });
+                                                    }}
+                                                    placeholder={
+                                                        field.fieldType === "dropdown"
+                                                            ? "Option text (e.g. AD / Local)"
+                                                            : field.fieldType === "radio"
+                                                            ? "Option # (e.g. 1, 2) or blank"
+                                                            : "Value to type"
+                                                    }
+                                                />
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary"
+                                                    style={{ padding: '6px 10px', color: '#dc2626' }}
+                                                    title="Remove field"
+                                                    onClick={() => {
+                                                        const next = (newCred.extraFields || []).filter((_, i) => i !== idx);
+                                                        setNewCred({ ...newCred, extraFields: next });
+                                                    }}
+                                                >
+                                                    ✕
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                             <div className="form-group">
                                 <label>{t('credForm.remarksLabel')}</label>
