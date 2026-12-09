@@ -415,7 +415,7 @@ export default function PassVault() {
     };
 
     // Auto-Type: Sends credentials via Bluetooth HID Keyboard (phone to PC) or OS simulator (desktop)
-    const handleAutoType = async (cred) => {
+    const handleAutoType = async (cred, skipUsername = false) => {
         try {
             const isBt = bluetoothStatus.isAvailable;
             setToast({
@@ -429,7 +429,7 @@ export default function PassVault() {
                 // Wirelessly type to paired PC via Bluetooth HID Keyboard
                 await invoke("bluetooth_type_credentials", {
                     payload: {
-                        username: cred.username || "",
+                        username: skipUsername ? "" : (cred.username || ""),
                         password: cred.password || "",
                         connectionType: cred.connectionType || "web",
                         interKeyDelayMs: cred.connectionType === "pam" ? 35 : 20
@@ -438,10 +438,11 @@ export default function PassVault() {
             } else {
                 // Desktop OS simulation
                 await invoke("auto_type", {
-                    username: cred.username || "",
+                    username: skipUsername ? "" : (cred.username || ""),
                     password: cred.password || "",
                     connectionType: cred.connectionType || "web",
-                    delayMs: 1500
+                    interKeyDelayMs: cred.connectionType === "pam" ? 30 : cred.connectionType === "putty" ? 15 : 5,
+                    skipUsername
                 });
             }
 
@@ -1088,11 +1089,21 @@ export default function PassVault() {
                                 {(cred.username || cred.password) && (
                                     <button 
                                         className="autotype-button"
-                                        onClick={() => handleAutoType(cred)}
+                                        onClick={() => handleAutoType(cred, false)}
                                         title={`⚡ ${t('actions.autoType')}: ${cred.connectionType === 'putty' || cred.connectionType === 'powershell' ? 'Terminal (Enter)' : cred.connectionType === 'pam' ? 'PAM (Paced)' : 'Web (Tab)'}`}
                                     >
                                         <span className="btn-icon">⚡</span>
                                         <span className="btn-label">{bluetoothStatus.isAvailable && bluetoothStatus.connected ? 'BT Type' : t('actions.autoType')}</span>
+                                    </button>
+                                )}
+                                {cred.password && (
+                                    <button
+                                        className="autotype-button"
+                                        onClick={() => handleAutoType(cred, true)}
+                                        title="⚡🔑 Type Password Only (skip username — ideal for Arcon PuTTY popup)"
+                                    >
+                                        <span className="btn-icon">⚡🔑</span>
+                                        <span className="btn-label">Pass Only</span>
                                     </button>
                                 )}
                                 {cred.username && cred.password && (
