@@ -1359,7 +1359,7 @@ export default function PassVault() {
                                                     }}
                                                     placeholder={
                                                         field.fieldType === "dropdown"
-                                                            ? "Option text (e.g. AD / Local)"
+                                                            ? "Option # (e.g. 2) or text"
                                                             : field.fieldType === "radio"
                                                             ? "Option # (e.g. 1, 2) or blank"
                                                             : "Value to type"
