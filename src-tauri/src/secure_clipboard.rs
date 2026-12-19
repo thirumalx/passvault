@@ -1,17 +1,12 @@
-//! "Paste-once" clipboard for usernames/passwords.
+//! Timed secure clipboard for usernames/passwords.
 //!
-//! On Windows the secret is placed on the clipboard using *delayed rendering*:
-//! we only announce that text is available, and Windows asks us for the actual
-//! data (WM_RENDERFORMAT) at the moment another application pastes it. That
-//! gives us a reliable "it was pasted" signal, after which the clipboard is
-//! cleared following a short grace period. If nothing pastes it, the clipboard
-//! is cleared when the timeout expires.
-//!
-//! The content is also flagged so Windows clipboard history / cloud clipboard
-//! and well-behaved clipboard managers neither store it nor trigger a render.
+//! On Windows the secret is placed on the clipboard along with privacy flags so
+//! Windows clipboard history / cloud clipboard and well-behaved clipboard
+//! monitors ignore it, and a timer clears the clipboard after `timeout_ms`
+//! (unless replaced earlier by another copy).
 //!
 //! Events are emitted to the frontend as `secure-clipboard` with
-//! `{ token, status }` where status is "pasted", "expired" or "replaced".
+//! `{ token, status }` where status is "expired" or "replaced".
 //!
 //! On other platforms `secure_copy` returns `None` and the frontend falls back
 //! to the regular clipboard plugin with a timed clear.
@@ -49,7 +44,7 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW,
         RegisterClassW, SetTimer, TranslateMessage, HWND_MESSAGE, MSG, WM_APP,
-        WM_DESTROYCLIPBOARD, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WM_TIMER, WNDCLASSW,
+        WM_DESTROYCLIPBOARD, WM_TIMER, WNDCLASSW,
     };
 
     #[derive(Clone, Serialize)]
@@ -60,17 +55,12 @@ mod win {
 
     const WM_SECURE_COPY: u32 = WM_APP + 1;
     const TIMER_EXPIRE: usize = 1;
-    const TIMER_GRACE: usize = 2;
-    /// Time the rendered data stays on the clipboard after the first paste request,
-    /// so apps that read the clipboard more than once per paste still succeed.
-    const GRACE_MS: u32 = 1000;
     const DEFAULT_TIMEOUT_MS: u32 = 15000;
 
     struct Pending {
         token: u64,
         text: Vec<u16>,
         timeout_ms: u32,
-        rendered: bool,
     }
 
     static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -186,12 +176,33 @@ mod win {
     }
 
     unsafe fn on_copy(hwnd: HWND) {
-        let timeout_ms = match PENDING.lock().unwrap().as_ref() {
-            Some(p) => p.timeout_ms,
-            None => return,
-        };
+        let mut guard = PENDING.lock().unwrap();
+        let Some(p) = guard.as_mut() else { return };
+        let timeout_ms = p.timeout_ms;
+        let token = p.token;
+
+        let bytes = (p.text.len() + 1) * 2;
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            wipe(p);
+            guard.take();
+            emit(token, "replaced");
+            return;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            wipe(p);
+            guard.take();
+            emit(token, "replaced");
+            return;
+        }
+        std::ptr::copy_nonoverlapping(p.text.as_ptr(), ptr, p.text.len());
+        *ptr.add(p.text.len()) = 0;
+        GlobalUnlock(hmem);
+        wipe(p);
+        drop(guard);
+
         KillTimer(hwnd, TIMER_EXPIRE);
-        KillTimer(hwnd, TIMER_GRACE);
 
         if !open_clipboard(hwnd) {
             if let Some(mut p) = PENDING.lock().unwrap().take() {
@@ -203,49 +214,13 @@ mod win {
         SELF_EMPTYING.store(true, Ordering::SeqCst);
         EmptyClipboard();
         SELF_EMPTYING.store(false, Ordering::SeqCst);
-        // Null handle = delayed rendering: data is supplied on WM_RENDERFORMAT.
-        SetClipboardData(CF_UNICODETEXT as u32, std::ptr::null_mut());
+        SetClipboardData(CF_UNICODETEXT as u32, hmem);
         set_registered_format("ExcludeClipboardContentFromMonitorProcessing", &[0]);
         set_registered_format("CanIncludeInClipboardHistory", &0u32.to_le_bytes());
         set_registered_format("CanUploadToCloudClipboard", &0u32.to_le_bytes());
         CloseClipboard();
 
         SetTimer(hwnd, TIMER_EXPIRE, timeout_ms, None);
-    }
-
-    unsafe fn on_render(hwnd: HWND, format: u32) {
-        if format != CF_UNICODETEXT as u32 {
-            return;
-        }
-        let mut guard = PENDING.lock().unwrap();
-        let Some(p) = guard.as_mut() else { return };
-        if p.rendered {
-            return;
-        }
-
-        let bytes = (p.text.len() + 1) * 2;
-        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if hmem.is_null() {
-            return;
-        }
-        let ptr = GlobalLock(hmem) as *mut u16;
-        if ptr.is_null() {
-            return;
-        }
-        std::ptr::copy_nonoverlapping(p.text.as_ptr(), ptr, p.text.len());
-        *ptr.add(p.text.len()) = 0;
-        GlobalUnlock(hmem);
-        // The requesting application already has the clipboard open.
-        SetClipboardData(CF_UNICODETEXT as u32, hmem);
-
-        p.rendered = true;
-        wipe(p);
-        let token = p.token;
-        drop(guard);
-
-        KillTimer(hwnd, TIMER_EXPIRE);
-        SetTimer(hwnd, TIMER_GRACE, GRACE_MS, None);
-        emit(token, "pasted");
     }
 
     unsafe fn on_timer(hwnd: HWND, id: usize) {
@@ -262,20 +237,14 @@ mod win {
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         match msg {
             WM_SECURE_COPY => on_copy(hwnd),
-            WM_RENDERFORMAT => on_render(hwnd, wparam as u32),
-            // Window is going away while owning the clipboard: leave nothing behind.
-            WM_RENDERALLFORMATS => {}
-            WM_TIMER if wparam == TIMER_EXPIRE || wparam == TIMER_GRACE => on_timer(hwnd, wparam),
+            WM_TIMER if wparam == TIMER_EXPIRE => on_timer(hwnd, wparam),
             WM_DESTROYCLIPBOARD => {
                 // Someone else put new content on the clipboard; our secret is gone.
                 if !SELF_EMPTYING.load(Ordering::SeqCst) {
                     KillTimer(hwnd, TIMER_EXPIRE);
-                    KillTimer(hwnd, TIMER_GRACE);
                     if let Some(mut p) = PENDING.lock().unwrap().take() {
                         wipe(&mut p);
-                        if !p.rendered {
-                            emit(p.token, "replaced");
-                        }
+                        emit(p.token, "replaced");
                     }
                 }
             }
@@ -297,12 +266,9 @@ mod win {
             token,
             text: text.encode_utf16().collect(),
             timeout_ms: timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
-            rendered: false,
         }) {
             wipe(&mut old);
-            if !old.rendered {
-                emit(old.token, "replaced");
-            }
+            emit(old.token, "replaced");
         }
 
         if unsafe { PostMessageW(hwnd, WM_SECURE_COPY, 0, 0) } == 0 {

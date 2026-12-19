@@ -10,26 +10,26 @@ import About from "./About";
 import { useI18n } from "../i18n";
 import './PassVault.css';
 
-// --- Paste-once clipboard ---
-// On Windows the Rust side clears the clipboard as soon as the text is pasted
-// (or after 15s) and emits a "secure-clipboard" event. Elsewhere, fall back to a timed clear.
+// --- Timed secure clipboard ---
+// On Windows the Rust side flags the clipboard to bypass history/cloud sync and
+// clears it after `timeoutMs` (or emits "replaced" if overwritten). Elsewhere,
+// fall back to the regular clipboard plugin with a timed clear.
 const clipboardHandlers = new Map();
 let clipboardListener = null;
 let clipboardTimer = null;
 
-async function copySecret(text, onExpired, onPasted = onExpired) {
+async function copySecret(text, onExpired, timeoutMs = 15000) {
     clipboardListener ??= listen("secure-clipboard", ({ payload }) => {
         const h = clipboardHandlers.get(payload.token);
         clipboardHandlers.delete(payload.token);
-        if (payload.status === "pasted") h?.onPasted();
-        else if (payload.status === "expired") h?.onExpired();
+        if (payload.status === "expired") h?.onExpired();
     });
     await clipboardListener;
     clearTimeout(clipboardTimer);
 
-    const token = await invoke("secure_copy", { text, timeoutMs: 15000 }).catch(() => null);
+    const token = await invoke("secure_copy", { text, timeoutMs }).catch(() => null);
     if (token != null) {
-        clipboardHandlers.set(token, { onPasted, onExpired });
+        clipboardHandlers.set(token, { onExpired });
         return true;
     }
 
@@ -41,7 +41,7 @@ async function copySecret(text, onExpired, onPasted = onExpired) {
             console.error("Failed to clear clipboard", e);
         }
         onExpired();
-    }, 15000);
+    }, timeoutMs);
     return false;
 }
 
@@ -396,18 +396,14 @@ export default function PassVault() {
                 return;
             }
 
-            const pasteOnce = await copySecret(cred.username, done, cred.password ? copyPassword : done);
+            await copySecret(cred.username, cred.password ? copyPassword : done, 5000);
             setCopiedId(`${cred.id}-both-user`);
             setToast({
-                message: pasteOnce
-                    ? `1/2: ${t('status.usernameCopied')}`
-                    : `1/2: ${t('status.usernameCopied')}! ${t('status.passReady')} in 5s...`,
-                duration: pasteOnce ? 15000 : 5000
+                message: cred.password
+                    ? `1/2: ${t('status.usernameCopied')}! ${t('status.passReady')} in 5s...`
+                    : `1/2: ${t('status.usernameCopied')}`,
+                duration: 5000
             });
-
-            if (!pasteOnce && cred.password) {
-                setTimeout(copyPassword, 5000);
-            }
         } catch (err) {
             console.error("Failed in handleCopyBoth", err);
             setToast({ message: t('status.failedCopy'), duration: 3000 });
